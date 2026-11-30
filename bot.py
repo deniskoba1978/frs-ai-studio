@@ -18,7 +18,7 @@ from aiogram.types import (
 )
 
 # === НАСТРОЙКИ БОТА И ТОКЕНА FRS ===
-BOT_TOKEN = os.getenv("BOT_TOKEN", "ВАШ_ТОКЕН_БОТА")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9143271469:AAGhfgO2fuWPoz_DuJYLj6-td9XtWa-DsF4")
 POLLINATIONS_KEY = os.getenv("POLLINATIONS_KEY", "")
 
 # Бесплатный ключ из @toncenter (увеличивает лимит запросов к блокчейну)
