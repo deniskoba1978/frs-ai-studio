@@ -13,7 +13,7 @@ STONFI_SWAP = "https://ston.fi"
 STONFI_POOL = "https://ston.fi"
 
 logging.basicConfig(level=logging.INFO)
-API_URL = f"https://telegram.org{BOT_TOKEN}"
+API_URL = f"https://telegram.org{9143271469:AAGhfgO2fuWPoz_DuJYLj6-td9XtWa-DsF4}"
 states = {}
 
 def init_db():
