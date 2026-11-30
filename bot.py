@@ -1,11 +1,11 @@
+import json
 import logging
 import os
 import random
 import sqlite3
+import time
 import urllib.parse
-import requests
-import telebot
-from telebot import types
+import urllib.request
 
 # === НАСТРОЙКИ БОТА И ТОКЕНА FRS ===
 BOT_TOKEN = os.getenv("BOT_TOKEN", "ВСТАВЬТЕ_СЮДА_НОВЫЙ_ТОКЕН_ОТ_BOTFATHER")
@@ -29,7 +29,7 @@ STONFI_SWAP_URL = "https://ston.fi"
 STONFI_POOL_URL = "https://ston.fi"
 
 logging.basicConfig(level=logging.INFO)
-bot = telebot.TeleBot(BOT_TOKEN)
+API_URL = f"https://telegram.org{BOT_TOKEN}"
 user_states = {}
 
 
@@ -84,17 +84,89 @@ def save_used_tx(tx_hash: str, user_id: int, amount_frs: float):
     conn.close()
 
 
-# === ПРОВЕРКА ПЛАТЕЖЕЙ FRS В СЕТИ TON ===
+# === ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ TELEGRAM API ===
+def tg_request(method: str, payload: dict):
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{API_URL}/{method}",
+        data=data,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=35) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        logging.error(f"TG API error ({method}): {e}")
+        return None
+
+
+def send_message(chat_id: int, text: str, reply_markup: dict = None, parse_mode: str = "Markdown"):
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": parse_mode}
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    res = tg_request("sendMessage", payload)
+    return res["result"]["message_id"] if res and res.get("ok") else None
+
+
+def edit_message(chat_id: int, message_id: int, text: str):
+    tg_request("editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": text})
+
+
+def delete_message(chat_id: int, message_id: int):
+    tg_request("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+
+
+def send_media(chat_id: int, method: str, field_name: str, file_bytes: bytes, filename: str, caption: str):
+    boundary = "----WebKitFormBoundary7MA4YWxkTrZu0gW"
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="chat_id"\r\n\r\n{chat_id}\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="caption"\r\n\r\n{caption}\r\n'
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
+        f"Content-Type: application/octet-stream\r\n\r\n"
+    ).encode("utf-8") + file_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+    req = urllib.request.Request(
+        f"{API_URL}/{method}",
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        logging.error(f"Media upload error: {e}")
+        return None
+
+
+def main_menu() -> dict:
+    return {
+        "keyboard": [
+            [{"text": "📝 Сценарий (1 кр.)"}, {"text": "🖼 Кадр (2 кр.)"}],
+            [{"text": "🎬 Видеосцена (5 кр.)"}],
+            [{"text": "💳 Баланс и оплата FRS"}, {"text": "💱 Купить FRS на STON.fi"}],
+        ],
+        "resize_keyboard": True,
+    }
+
+
+# === ПРОВЕРКА ОПЛАТЫ FRS В СЕТИ TON ===
 def check_frs_payments(user_id: int, memo_code: str):
-    url = "https://toncenter.com"
-    params = {"owner_address": RECEIVER_WALLET, "jetton_master": FRS_MASTER_ADDRESS, "direction": "in", "limit": 30}
+    params = urllib.parse.urlencode({
+        "owner_address": RECEIVER_WALLET,
+        "jetton_master": FRS_MASTER_ADDRESS,
+        "direction": "in",
+        "limit": 30,
+    })
+    url = f"https://toncenter.com?{params}"
     headers = {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else {}
+    req = urllib.request.Request(url, headers=headers)
 
     try:
-        resp = requests.get(url, params=params, headers=headers, timeout=15)
-        if resp.status_code != 200:
-            return -1, 0.0
-        data = resp.json()
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
     except Exception:
         return -1, 0.0
 
@@ -123,130 +195,70 @@ def check_frs_payments(user_id: int, memo_code: str):
     return added_credits, total_frs
 
 
-# === МЕНЮ И ОБРАБОТЧИКИ ===
-def main_menu():
-    markup = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    markup.row("📝 Сценарий (1 кр.)", "🖼 Кадр (2 кр.)")
-    markup.row("🎬 Видеосцена (5 кр.)")
-    markup.row("💳 Баланс и оплата FRS", "💱 Купить FRS на STON.fi")
-    return markup
+# === ОБРАБОТКА СООБЩЕНИЙ И КНОПОК ===
+def handle_update(update: dict):
+    if "callback_query" in update:
+        call = update["callback_query"]
+        tg_request("answerCallbackQuery", {"callback_query_id": call["id"], "text": "Проверяю транзакции..."})
+        if call.get("data") == "check_payment":
+            user_id = call["from"]["id"]
+            chat_id = call["message"]["chat"]["id"]
+            _, memo = get_or_create_user(user_id)
+            added, amount_frs = check_frs_payments(user_id, memo)
+            if added == -1:
+                send_message(chat_id, "⚠️ Ошибка связи с TON Center API. Попробуйте через 10 секунд.", parse_mode="")
+            elif added > 0:
+                new_balance, _ = get_or_create_user(user_id)
+                send_message(chat_id, f"✅ Оплата получена: **{amount_frs} FRS**!\nНачислено: **+{added} кр.**\nТекущий баланс: **{new_balance} кр.**")
+            else:
+                send_message(chat_id, f"Новых платежей от {MIN_FRS_DEPOSIT} FRS с вашим комментарием пока не найдено. Подождите 15–30 секунд и проверьте снова.", parse_mode="")
+        return
 
+    msg = update.get("message")
+    if not msg or "text" not in msg:
+        return
 
-@bot.message_handler(commands=["start"])
-def cmd_start(message):
-    user_states.pop(message.from_user.id, None)
-    credits, _ = get_or_create_user(message.from_user.id)
-    bot.send_message(
-        message.chat.id,
-        f"Привет! Я AI-студия для создания мультиков, клипов и фильмов.\n"
-        f"Ваш баланс: **{credits} кр.** (начислен стартовый бонус).\n\n"
-        f"Оплата генераций принимается в токенах **FRS** через Tonkeeper.",
-        parse_mode="Markdown",
-        reply_markup=main_menu(),
-    )
+    user_id = msg["from"]["id"]
+    chat_id = msg["chat"]["id"]
+    text = msg["text"].strip()
 
-
-@bot.message_handler(func=lambda m: m.text == "💳 Баланс и оплата FRS")
-def show_billing(message):
-    credits, memo = get_or_create_user(message.from_user.id)
-    tonkeeper_link = f"https://tonkeeper.com{RECEIVER_WALLET}?jetton={FRS_MASTER_ADDRESS}&text={urllib.parse.quote(memo)}"
-
-    kb = types.InlineKeyboardMarkup()
-    kb.add(types.InlineKeyboardButton("💎 Оплатить в Tonkeeper (FRS)", url=tonkeeper_link))
-    kb.add(types.InlineKeyboardButton("🔄 Проверить оплату", callback_data="check_payment"))
-    kb.add(types.InlineKeyboardButton("💱 Купить FRS (GRAM/FRS)", url=STONFI_SWAP_URL))
-
-    credits_per_1000 = int(1000 * CREDITS_PER_FRS)
-    bot.send_message(
-        message.chat.id,
-        f"💰 **Ваш баланс:** {credits} кредитов\n"
-        f"📊 **Курс:** 1 000 FRS = {credits_per_1000} кредитов (от ~28 FRS за генерацию)\n"
-        f"⚠️ **Минимальная сумма пополнения:** {MIN_FRS_DEPOSIT} FRS\n\n"
-        f"**Инструкция для пополнения:**\n"
-        f"1. Отправьте от **{MIN_FRS_DEPOSIT} FRS** на адрес:\n`{RECEIVER_WALLET}`\n"
-        f"2. Укажите комментарий (Memo):\n`{memo}`\n"
-        f"3. Нажмите **«Проверить оплату»** ниже.",
-        parse_mode="Markdown",
-        reply_markup=kb,
-    )
-
-
-@bot.callback_query_handler(func=lambda call: call.data == "check_payment")
-def process_check_payment(call):
-    bot.answer_callback_query(call.id, "Проверяю транзакции в сети TON...")
-    credits, memo = get_or_create_user(call.from_user.id)
-    added, amount_frs = check_frs_payments(call.from_user.id, memo)
-
-    if added == -1:
-        bot.send_message(call.message.chat.id, "⚠️ Ошибка связи с TON Center API. Попробуйте через 10 секунд.")
-    elif added > 0:
-        new_balance, _ = get_or_create_user(call.from_user.id)
-        bot.send_message(
-            call.message.chat.id,
-            f"✅ Оплата получена: **{amount_frs} FRS**!\nНачислено: **+{added} кр.**\nТекущий баланс: **{new_balance} кр.**",
-            parse_mode="Markdown",
+    if text == "/start":
+        user_states.pop(user_id, None)
+        credits, _ = get_or_create_user(user_id)
+        send_message(
+            chat_id,
+            f"Привет! Я AI-студия для создания мультиков, клипов и фильмов.\n"
+            f"Ваш баланс: **{credits} кр.** (начислен стартовый бонус).\n\n"
+            f"Оплата генераций принимается в токенах **FRS** через Tonkeeper.",
+            reply_markup=main_menu(),
         )
-    else:
-        bot.send_message(
-            call.message.chat.id,
-            f"Новых платежей от {MIN_FRS_DEPOSIT} FRS с вашим комментарием пока не найдено. Подождите 15–30 секунд и проверьте снова.",
+        return
+
+    if text == "💳 Баланс и оплата FRS":
+        credits, memo = get_or_create_user(user_id)
+        tonkeeper_link = f"https://tonkeeper.com{RECEIVER_WALLET}?jetton={FRS_MASTER_ADDRESS}&text={urllib.parse.quote(memo)}"
+        kb = {
+            "inline_keyboard": [
+                [{"text": "💎 Оплатить в Tonkeeper (FRS)", "url": tonkeeper_link}],
+                [{"text": "🔄 Проверить оплату", "callback_data": "check_payment"}],
+                [{"text": "💱 Купить FRS (GRAM/FRS)", "url": STONFI_SWAP_URL}],
+            ]
+        }
+        credits_per_1000 = int(1000 * CREDITS_PER_FRS)
+        send_message(
+            chat_id,
+            f"💰 **Ваш баланс:** {credits} кредитов\n"
+            f"📊 **Курс:** 1 000 FRS = {credits_per_1000} кредитов (от ~28 FRS за генерацию)\n"
+            f"⚠️ **Минимальная сумма пополнения:** {MIN_FRS_DEPOSIT} FRS\n\n"
+            f"**Инструкция для пополнения:**\n"
+            f"1. Отправьте от **{MIN_FRS_DEPOSIT} FRS** на адрес:\n`{RECEIVER_WALLET}`\n"
+            f"2. Укажите комментарий (Memo):\n`{memo}`\n"
+            f"3. Нажмите **«Проверить оплату»** ниже.",
+            reply_markup=kb,
         )
-
-
-@bot.message_handler(func=lambda m: m.text == "💱 Купить FRS на STON.fi")
-def buy_frs_info(message):
-    kb = types.InlineKeyboardMarkup()
-    kb.add(types.InlineKeyboardButton("🔄 Обменять GRAM на FRS", url=STONFI_SWAP_URL))
-    kb.add(types.InlineKeyboardButton("💧 Добавить ликвидность в пул", url=STONFI_POOL_URL))
-    bot.send_message(
-        message.chat.id,
-        f"Приобрести токены **FRS** можно на бирже **STON.fi** в паре `GRAM / FRS`.\nКонтракт токена:\n`{FRS_MASTER_ADDRESS}`",
-        parse_mode="Markdown",
-        reply_markup=kb,
-    )
-
-
-@bot.message_handler(func=lambda m: m.text == "📝 Сценарий (1 кр.)")
-def ask_script(message):
-    credits, _ = get_or_create_user(message.from_user.id)
-    if credits < COST_SCRIPT:
-        bot.send_message(message.chat.id, "Недостаточно кредитов. Пополните баланс токенами FRS.")
-        return
-    user_states[message.from_user.id] = "script"
-    bot.send_message(message.chat.id, "Опиши идею мультика, клипа или фильма:")
-
-
-@bot.message_handler(func=lambda m: m.text == "🖼 Кадр (2 кр.)")
-def ask_image(message):
-    credits, _ = get_or_create_user(message.from_user.id)
-    if credits < COST_IMAGE:
-        bot.send_message(message.chat.id, "Недостаточно кредитов. Пополните баланс токенами FRS.")
-        return
-    user_states[message.from_user.id] = "image"
-    bot.send_message(message.chat.id, "Опиши сцену для картинки (на английском, например: cyberpunk city, anime style):")
-
-
-@bot.message_handler(func=lambda m: m.text == "🎬 Видеосцена (5 кр.)")
-def ask_video(message):
-    credits, _ = get_or_create_user(message.from_user.id)
-    if credits < COST_VIDEO:
-        bot.send_message(message.chat.id, "Недостаточно кредитов. Пополните баланс токенами FRS.")
-        return
-    user_states[message.from_user.id] = "video"
-    bot.send_message(message.chat.id, "Опиши короткую видеосцену (на английском, например: cartoon astronaut raccoon dancing):")
-
-
-@bot.message_handler(func=lambda m: True)
-def handle_generation(message):
-    state = user_states.pop(message.from_user.id, None)
-    if not state:
-        bot.send_message(message.chat.id, "Выберите действие в меню ниже:", reply_markup=main_menu())
         return
 
-    if state == "script":
-        change_credits(message.from_user.id, -COST_SCRIPT)
-        wait_msg = bot.send_message(message.chat.id, "⏳ Пишу сценарий...")
-        prompt = urllib.parse.quote(f"Напиши короткий сценарий из 4 сцен для видео на тему: {message.text}. Для каждой сцены дай описание и промпт на английском.")
-        try:
-            resp = requests.get(f"https://pollinations.ai{prompt}", timeout=60)
-            if resp.status_code == 200:
+    if text == "💱 Купить FRS на STON.fi":
+        kb = {
+            "inline_keyboard": [
+                [{"text": "🔄 Обменять GRAM на FRS", "url": STONFI_SWAP_URL}],
