@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 
 # === НАСТРОЙКИ БОТА И ТОКЕНА FRS ===
-BOT_TOKEN = os.getenv("BOT_TOKEN", "ВСТАВЬТЕ_СЮДА_НОВЫЙ_ТОКЕН_ОТ_BOTFATHER")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9143271469:AAGhfgO2fuWPoz_DuJYLj6-td9XtWa-DsF4")
 POLLINATIONS_KEY = os.getenv("POLLINATIONS_KEY", "")
 TONCENTER_API_KEY = os.getenv("TONCENTER_API_KEY", "")
 
