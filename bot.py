@@ -37,7 +37,7 @@ COST_IMAGE = 2            # Цена картинки в кредитах (~56 F
 COST_VIDEO = 5            # Цена видеосцены в кредитах (~139 FRS)
 START_BONUS = 5           # Бесплатные кредиты при первом запуске
 
-# Ваши ссылки на STON.fi
+# Ваши точные ссылки на STON.fi
 STONFI_SWAP_URL = "https://ston.fi"
 STONFI_POOL_URL = "https://ston.fi"
 
