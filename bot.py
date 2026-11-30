@@ -37,8 +37,12 @@ user_states = {}
 def init_db():
     conn = sqlite3.connect("users.db")
     cur = conn.cursor()
-    cur.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, credits INTEGER DEFAULT 0, memo_code TEXT UNIQUE)")
-    cur.execute("CREATE TABLE IF NOT EXISTS used_txs (tx_hash TEXT PRIMARY KEY, user_id INTEGER, amount_frs REAL)")
+    cur.execute(
+        "CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, credits INTEGER DEFAULT 0, memo_code TEXT UNIQUE)"
+    )
+    cur.execute(
+        "CREATE TABLE IF NOT EXISTS used_txs (tx_hash TEXT PRIMARY KEY, user_id INTEGER, amount_frs REAL)"
+    )
     conn.commit()
     conn.close()
 
@@ -53,7 +57,10 @@ def get_or_create_user(user_id: int):
         return row[0], row[1]
 
     memo = f"FRS-{user_id}-{random.randint(100, 999)}"
-    cur.execute("INSERT INTO users (user_id, credits, memo_code) VALUES (?, ?, ?)", (user_id, START_BONUS, memo))
+    cur.execute(
+        "INSERT INTO users (user_id, credits, memo_code) VALUES (?, ?, ?)",
+        (user_id, START_BONUS, memo),
+    )
     conn.commit()
     conn.close()
     return START_BONUS, memo
@@ -79,7 +86,10 @@ def is_tx_used(tx_hash: str) -> bool:
 def save_used_tx(tx_hash: str, user_id: int, amount_frs: float):
     conn = sqlite3.connect("users.db")
     cur = conn.cursor()
-    cur.execute("INSERT INTO used_txs (tx_hash, user_id, amount_frs) VALUES (?, ?, ?)", (tx_hash, user_id, amount_frs))
+    cur.execute(
+        "INSERT INTO used_txs (tx_hash, user_id, amount_frs) VALUES (?, ?, ?)",
+        (tx_hash, user_id, amount_frs),
+    )
     conn.commit()
     conn.close()
 
@@ -101,7 +111,9 @@ def tg_request(method: str, payload: dict):
 
 
 def send_message(chat_id: int, text: str, reply_markup: dict = None, parse_mode: str = "Markdown"):
-    payload = {"chat_id": chat_id, "text": text, "parse_mode": parse_mode}
+    payload = {"chat_id": chat_id, "text": text}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
     if reply_markup:
         payload["reply_markup"] = reply_markup
     res = tg_request("sendMessage", payload)
@@ -118,7 +130,7 @@ def delete_message(chat_id: int, message_id: int):
 
 def send_media(chat_id: int, method: str, field_name: str, file_bytes: bytes, filename: str, caption: str):
     boundary = "----WebKitFormBoundary7MA4YWxkTrZu0gW"
-    body = (
+    head = (
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="chat_id"\r\n\r\n{chat_id}\r\n'
         f"--{boundary}\r\n"
@@ -126,7 +138,9 @@ def send_media(chat_id: int, method: str, field_name: str, file_bytes: bytes, fi
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
         f"Content-Type: application/octet-stream\r\n\r\n"
-    ).encode("utf-8") + file_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    ).encode("utf-8")
+    tail = f"\r\n--{boundary}--\r\n".encode("utf-8")
+    body = head + file_bytes + tail
 
     req = urllib.request.Request(
         f"{API_URL}/{method}",
@@ -142,24 +156,25 @@ def send_media(chat_id: int, method: str, field_name: str, file_bytes: bytes, fi
 
 
 def main_menu() -> dict:
+    row1 = [{"text": "📝 Сценарий (1 кр.)"}, {"text": "🖼 Кадр (2 кр.)"}]
+    row2 = [{"text": "🎬 Видеосцена (5 кр.)"}]
+    row3 = [{"text": "💳 Баланс и оплата FRS"}, {"text": "💱 Купить FRS на STON.fi"}]
     return {
-        "keyboard": [
-            [{"text": "📝 Сценарий (1 кр.)"}, {"text": "🖼 Кадр (2 кр.)"}],
-            [{"text": "🎬 Видеосцена (5 кр.)"}],
-            [{"text": "💳 Баланс и оплата FRS"}, {"text": "💱 Купить FRS на STON.fi"}],
-        ],
+        "keyboard": [row1, row2, row3],
         "resize_keyboard": True,
     }
 
 
 # === ПРОВЕРКА ОПЛАТЫ FRS В СЕТИ TON ===
 def check_frs_payments(user_id: int, memo_code: str):
-    params = urllib.parse.urlencode({
-        "owner_address": RECEIVER_WALLET,
-        "jetton_master": FRS_MASTER_ADDRESS,
-        "direction": "in",
-        "limit": 30,
-    })
+    params = urllib.parse.urlencode(
+        {
+            "owner_address": RECEIVER_WALLET,
+            "jetton_master": FRS_MASTER_ADDRESS,
+            "direction": "in",
+            "limit": 30,
+        }
+    )
     url = f"https://toncenter.com?{params}"
     headers = {"X-API-Key": TONCENTER_API_KEY} if TONCENTER_API_KEY else {}
     req = urllib.request.Request(url, headers=headers)
@@ -184,7 +199,7 @@ def check_frs_payments(user_id: int, memo_code: str):
 
         if comment == memo_code:
             raw_amount = int(tx.get("amount", 0))
-            amount_frs = raw_amount / (10**FRS_DECIMALS)
+            amount_frs = raw_amount / (10 ** FRS_DECIMALS)
             credits_to_add = int(amount_frs * CREDITS_PER_FRS)
             if credits_to_add > 0:
                 save_used_tx(tx_hash, user_id, amount_frs)
@@ -209,9 +224,16 @@ def handle_update(update: dict):
                 send_message(chat_id, "⚠️ Ошибка связи с TON Center API. Попробуйте через 10 секунд.", parse_mode="")
             elif added > 0:
                 new_balance, _ = get_or_create_user(user_id)
-                send_message(chat_id, f"✅ Оплата получена: **{amount_frs} FRS**!\nНачислено: **+{added} кр.**\nТекущий баланс: **{new_balance} кр.**")
+                send_message(
+                    chat_id,
+                    f"✅ Оплата получена: **{amount_frs} FRS**!\nНачислено: **+{added} кр.**\nТекущий баланс: **{new_balance} кр.**",
+                )
             else:
-                send_message(chat_id, f"Новых платежей от {MIN_FRS_DEPOSIT} FRS с вашим комментарием пока не найдено. Подождите 15–30 секунд и проверьте снова.", parse_mode="")
+                send_message(
+                    chat_id,
+                    f"Новых платежей от {MIN_FRS_DEPOSIT} FRS с вашим комментарием пока не найдено. Подождите 15–30 секунд и проверьте снова.",
+                    parse_mode="",
+                )
         return
 
     msg = update.get("message")
@@ -236,14 +258,14 @@ def handle_update(update: dict):
 
     if text == "💳 Баланс и оплата FRS":
         credits, memo = get_or_create_user(user_id)
-        tonkeeper_link = f"https://tonkeeper.com{RECEIVER_WALLET}?jetton={FRS_MASTER_ADDRESS}&text={urllib.parse.quote(memo)}"
-        kb = {
-            "inline_keyboard": [
-                [{"text": "💎 Оплатить в Tonkeeper (FRS)", "url": tonkeeper_link}],
-                [{"text": "🔄 Проверить оплату", "callback_data": "check_payment"}],
-                [{"text": "💱 Купить FRS (GRAM/FRS)", "url": STONFI_SWAP_URL}],
-            ]
-        }
+        tonkeeper_link = (
+            f"https://tonkeeper.com{RECEIVER_WALLET}"
+            f"?jetton={FRS_MASTER_ADDRESS}&text={urllib.parse.quote(memo)}"
+        )
+        btn1 = [{"text": "💎 Оплатить в Tonkeeper (FRS)", "url": tonkeeper_link}]
+        btn2 = [{"text": "🔄 Проверить оплату", "callback_data": "check_payment"}]
+        btn3 = [{"text": "💱 Купить FRS (GRAM/FRS)", "url": STONFI_SWAP_URL}]
+        kb = {"inline_keyboard": [btn1, btn2, btn3]}
         credits_per_1000 = int(1000 * CREDITS_PER_FRS)
         send_message(
             chat_id,
@@ -252,13 +274,3 @@ def handle_update(update: dict):
             f"⚠️ **Минимальная сумма пополнения:** {MIN_FRS_DEPOSIT} FRS\n\n"
             f"**Инструкция для пополнения:**\n"
             f"1. Отправьте от **{MIN_FRS_DEPOSIT} FRS** на адрес:\n`{RECEIVER_WALLET}`\n"
-            f"2. Укажите комментарий (Memo):\n`{memo}`\n"
-            f"3. Нажмите **«Проверить оплату»** ниже.",
-            reply_markup=kb,
-        )
-        return
-
-    if text == "💱 Купить FRS на STON.fi":
-        kb = {
-            "inline_keyboard": [
-                [{"text": "🔄 Обменять GRAM на FRS", "url": STONFI_SWAP_URL}],
