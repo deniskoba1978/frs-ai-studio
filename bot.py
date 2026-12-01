@@ -6,12 +6,13 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
 BOT_TOKEN = "9143271469:AAGhfgO2fuWPoz_DuJYLj6-td9XtWa-DsF4"
+DEFAULT_GKEY = "AQ.Ab8RN6KnwEWD5AIY6lnfarayl_YtOs0QpusMLrvQiw5HoDBCbA"
 FRS_MASTER = "EQBbPTzRsFYRUggAHCCshHB5Geq3hL81irZXp76_CTH7J-FR"
 RECEIVER = "UQAS3rYRaSgvySOkxJ-kxIsR-EZ_Sc5sm0fLukrHIw0U9QOW"
 CREDITS_PER_FRS = 0.036
 MIN_DEPOSIT = 30
 
-API_HOST = base64.b64decode("Z2VuLnBvbGxpbmF0aW9ucy5haQ==").decode()
+G_HOST = base64.b64decode("Z2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29t").decode()
 STONFI_SWAP = base64.b64decode("aHR0cHM6Ly9hcHAuc3Rvbi5maS9zd2FwP2Z0PUdSQU0mdHQ9RVFCYlBUelJzRllSVWdnQUhDQ3NoSEI1R2VxM2hMODFpclpYcDc2X0NUSDdKLUZSDQo=").decode().strip()
 STONFI_POOL = base64.b64decode("aHR0cHM6Ly9hcHAuc3Rvbi5maS9saXF1aWRpdHkvcHJvdmlkZT90eXBlPUJhbGFuY2VkJmZ0PUdSQU0mdHQ9RVFCYlBUelJzRllSVWdnQUhDQ3NoSEI1R2VxM2hMODFpclpYcDc2X0NUSDdKLUZSDQo=").decode().strip()
 
@@ -22,7 +23,7 @@ dp = Dispatcher()
 class GenState(StatesGroup):
     script = State()
     image = State()
-    video = State()
+    storyboard = State()
 
 def init_db():
     c = sqlite3.connect("users.db")
@@ -34,13 +35,13 @@ def init_db():
 
 def get_key():
     c = sqlite3.connect("users.db")
-    r = c.execute("SELECT v FROM cfg WHERE k='polli'").fetchone()
+    r = c.execute("SELECT v FROM cfg WHERE k='gkey'").fetchone()
     c.close()
-    return r.pop() if r else ""
+    return r.pop() if r else DEFAULT_GKEY
 
 def set_key(val: str):
     c = sqlite3.connect("users.db")
-    c.execute("INSERT OR REPLACE INTO cfg VALUES ('polli', ?)", (val.strip(),))
+    c.execute("INSERT OR REPLACE INTO cfg VALUES ('gkey', ?)", (val.strip(),))
     c.commit()
     c.close()
 
@@ -93,7 +94,7 @@ async def check_ton(uid: int, memo: str):
 def menu():
     b1 = KeyboardButton(text="📝 Сценарий (1 кр.)")
     b2 = KeyboardButton(text="🖼 Кадр (2 кр.)")
-    b3 = KeyboardButton(text="🎬 Видеосцена (5 кр.)")
+    b3 = KeyboardButton(text="🎞 Мультик 3 кадра (5 кр.)")
     b4 = KeyboardButton(text="💳 Баланс и оплата FRS")
     b5 = KeyboardButton(text="💱 Купить FRS на STON.fi")
     return ReplyKeyboardMarkup(keyboard=list(((b1, b2), (b3,), (b4, b5))), resize_keyboard=True)
@@ -102,15 +103,15 @@ def menu():
 async def cmd_start(m: types.Message, state: FSMContext):
     await state.clear()
     cr, _ = get_user(m.from_user.id)
-    await m.answer(f"Привет! Я AI-студия для создания мультиков, клипов и фильмов.\nВаш баланс: **{cr} кр.**\nОплата генераций принимается в токенах **FRS**.", parse_mode="Markdown", reply_markup=menu())
+    await m.answer(f"Привет! Я AI-студия для создания мультиков, клипов и сценариев.\nВаш баланс: **{cr} кр.**\nОплата генераций принимается в токенах **FRS**.", parse_mode="Markdown", reply_markup=menu())
 
 @dp.message(Command("key"))
 async def cmd_key(m: types.Message):
     parts = m.text.split(maxsplit=1)
     if len(parts) < 2:
-        return await m.answer("Отправьте команду так: `/key ваш_ключ_sk_...`", parse_mode="Markdown")
+        return await m.answer("Отправьте команду так: `/key ваш_ключ`", parse_mode="Markdown")
     set_key(parts.pop())
-    await m.answer("✅ Ключ Pollinations сохранен! Теперь можно генерировать сценарии, картинки и видео.")
+    await m.answer("✅ Новый ключ Google AI сохранен!")
 
 @dp.message(F.text == "💳 Баланс и оплата FRS")
 async def billing(m: types.Message):
@@ -150,6 +151,28 @@ async def buy_frs(m: types.Message):
     kb = InlineKeyboardMarkup(inline_keyboard=list(((ib1,), (ib2,))))
     await m.answer(f"Купить **FRS** можно на STON.fi:\nКонтракт: `{FRS_MASTER}`", parse_mode="Markdown", reply_markup=kb)
 
+async def ask_gemini(prompt: str):
+    key = get_key()
+    url = f"https://{G_HOST}/v1beta/models/gemini-2.5-flash:generateContent?key={key}"
+    payload = {"contents": [{"parts": [{"text": prompt}]}]}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35)) as s:
+        async with s.post(url, json=payload) as r:
+            if r.status != 200: return None, f"Ошибка Gemini ({r.status}): {(await r.text())[:150]}"
+            data = await r.json()
+            txt = data.get("candidates").pop().get("content").get("parts").pop().get("text")
+            return txt, None
+
+async def draw_imagen(prompt: str):
+    key = get_key()
+    url = f"https://{G_HOST}/v1beta/models/imagen-3.0-generate-002:predict?key={key}"
+    payload = {"instances": [{"prompt": prompt}], "parameters": {"sampleCount": 1, "aspectRatio": "16:9"}}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as s:
+        async with s.post(url, json=payload) as r:
+            if r.status != 200: return None, f"Ошибка Imagen ({r.status}): {(await r.text())[:150]}"
+            data = await r.json()
+            b64 = data.get("predictions").pop().get("bytesBase64Encoded")
+            return base64.b64decode(b64), None
+
 @dp.message(F.text == "📝 Сценарий (1 кр.)")
 async def ask_scr(m: types.Message, state: FSMContext):
     cr, _ = get_user(m.from_user.id)
@@ -162,48 +185,24 @@ async def ask_img(m: types.Message, state: FSMContext):
     cr, _ = get_user(m.from_user.id)
     if cr < 2: return await m.answer("Недостаточно кредитов.")
     await state.set_state(GenState.image)
-    await m.answer("Опиши картинку (на английском):")
+    await m.answer("Опиши кадр (можно на русском или английском):")
 
-@dp.message(F.text == "🎬 Видеосцена (5 кр.)")
-async def ask_vid(m: types.Message, state: FSMContext):
+@dp.message(F.text == "🎞 Мультик 3 кадра (5 кр.)")
+async def ask_sb(m: types.Message, state: FSMContext):
     cr, _ = get_user(m.from_user.id)
     if cr < 5: return await m.answer("Недостаточно кредитов.")
-    await state.set_state(GenState.video)
-    await m.answer("Опиши видеосцену (на английском):")
-
-def polli_headers():
-    k = get_key()
-    return {"Authorization": f"Bearer {k}"} if k else {}
+    await state.set_state(GenState.storyboard)
+    await m.answer("Опиши сюжет мультика или клипа:")
 
 @dp.message(GenState.script)
 async def gen_scr(m: types.Message, state: FSMContext):
     add_cr(m.from_user.id, -1)
     w = await m.answer("⏳ Пишу сценарий...")
-    url = f"https://{API_HOST}/v1/chat/completions"
-    payload = {"model": "openai", "messages": [{"role": "user", "content": f"Напиши короткий сценарий из 4 сцен для видео: {m.text}. Для каждой сцены дай описание на русском и готовый промпт на английском."}]}
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35)) as s:
-            async with s.post(url, json=payload, headers=polli_headers()) as r:
-                if r.status == 200:
-                    data = await r.json()
-                    txt = data.get("choices").pop().get("message").get("content")
-                    await w.edit_text(txt[:4000])
-                else:
-                    add_cr(m.from_user.id, 1)
-                    await w.edit_text(f"Ошибка {r.status}. Введите ключ командой /key sk_... Кредит возвращен.")
-    except Exception as e:
+    txt, err = await ask_gemini(f"Напиши короткий сценарий из 4 сцен для видео: {m.text}. Для каждой сцены дай описание на русском и промпт на английском.")
+    if txt: await w.edit_text(txt[:4000])
+    else:
         add_cr(m.from_user.id, 1)
-        await w.edit_text(f"Ошибка сети ({type(e).__name__}). Кредит возвращен.")
+        await w.edit_text(f"{err}\nКредит возвращен.")
     await state.clear()
 
 @dp.message(GenState.image)
-async def gen_img(m: types.Message, state: FSMContext):
-    add_cr(m.from_user.id, -2)
-    w = await m.answer("🎨 Рисую кадр...")
-    p = urllib.parse.quote(m.text)
-    url = f"https://{API_HOST}/image/{p}?width=1280&height=720&nologo=true"
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as s:
-            async with s.get(url, headers=polli_headers()) as r:
-                if r.status == 200:
-                    await m.answer_photo(BufferedInputFile(await r.read(), filename="frame.jpg"), caption=f"Кадр: {m.text}")
