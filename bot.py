@@ -6,13 +6,14 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
 BOT_TOKEN = "9143271469:AAGhfgO2fuWPoz_DuJYLj6-td9XtWa-DsF4"
-HF_TOKEN = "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"
+GKEY = "AQ.Ab8RN6KdVihZSW8YHsjvP6nFzUAfXcs76M7Vfzu4aDzekPQNxQ"
 FRS_MASTER = "EQBbPTzRsFYRUggAHCCshHB5Geq3hL81irZXp76_CTH7J-FR"
 RECEIVER = "UQAS3rYRaSgvySOkxJ-kxIsR-EZ_Sc5sm0fLukrHIw0U9QOW"
 CREDITS_PER_FRS = 0.036
 MIN_DEPOSIT = 30
 
-HF_HOST = base64.b64decode("cm91dGVyLmh1Z2dpbmdmYWNlLmNv").decode()
+G_HOST = base64.b64decode("Z2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29t").decode()
+HORDE_HOST = base64.b64decode("c3RhYmxlaG9yZGUubmV0").decode()
 STONFI_SWAP = base64.b64decode("aHR0cHM6Ly9hcHAuc3Rvbi5maS9zd2FwP2Z0PUdSQU0mdHQ9RVFCYlBUelJzRllSVWdnQUhDQ3NoSEI1R2VxM2hMODFpclpYcDc2X0NUSDdKLUZSDQo=").decode().strip()
 STONFI_POOL = base64.b64decode("aHR0cHM6Ly9hcHAuc3Rvbi5maS9saXF1aWRpdHkvcHJvdmlkZT90eXBlPUJhbGFuY2VkJmZ0PUdSQU0mdHQ9RVFCYlBUelJzRllSVWdnQUhDQ3NoSEI1R2VxM2hMODFpclpYcDc2X0NUSDdKLUZSDQo=").decode().strip()
 
@@ -130,25 +131,44 @@ async def buy_frs(m: types.Message):
     kb = InlineKeyboardMarkup(inline_keyboard=list(((ib1,), (ib2,))))
     await m.answer(f"Купить **FRS** можно на STON.fi:\nКонтракт: `{FRS_MASTER}`", parse_mode="Markdown", reply_markup=kb)
 
-async def ask_hf_text(prompt: str):
-    url = f"https://{HF_HOST}/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {HF_TOKEN}", "Content-Type": "application/json"}
-    payload = {"model": "Qwen/Qwen2.5-72B-Instruct", "messages": [{"role": "user", "content": prompt}], "max_tokens": 1200}
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as s:
-        async with s.post(url, json=payload, headers=headers) as r:
-            if r.status != 200: return None, f"Ошибка текста ({r.status}): {(await r.text())[:150]}"
-            data = await r.json()
-            txt = data.get("choices").pop().get("message").get("content")
-            return txt, None
+async def ask_gemini(prompt: str):
+    url = f"https://{G_HOST}/v1beta/models/gemini-2.5-flash:generateContent"
+    headers = {"x-goog-api-key": GKEY, "Content-Type": "application/json"}
+    payload = {"contents": [{"parts": [{"text": prompt}]}]}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s:
+            async with s.post(url, json=payload, headers=headers) as r:
+                if r.status != 200: return None, f"Ошибка текста ({r.status}): {(await r.text())[:150]}"
+                data = await r.json()
+                txt = data.get("candidates").pop().get("content").get("parts").pop().get("text")
+                return txt, None
+    except Exception as e:
+        return None, f"Сбой сети текста: {type(e).__name__}"
 
-async def draw_hf_image(prompt: str):
-    url = f"https://{HF_HOST}/hf-inference/models/black-forest-labs/FLUX.1-schnell"
-    headers = {"Authorization": f"Bearer {HF_TOKEN}", "Content-Type": "application/json"}
-    payload = {"inputs": prompt}
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
-        async with s.post(url, json=payload, headers=headers) as r:
-            if r.status != 200: return None, f"Ошибка картинки ({r.status}): {(await r.text())[:150]}"
-            return await r.read(), None
+async def draw_horde(prompt: str):
+    url = f"https://{HORDE_HOST}/api/v2/generate/async"
+    headers = {"apikey": "0000000000", "Content-Type": "application/json"}
+    payload = {"prompt": prompt, "params": {"width": 512, "height": 512, "steps": 20, "n": 1}}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as s:
+            async with s.post(url, json=payload, headers=headers) as r:
+                if r.status not in (200, 202): return None, f"Ошибка старта картинки ({r.status})"
+                job = await r.json()
+                job_id = job.get("id")
+                if not job_id: return None, "Не получен ID задачи"
+            for _ in range(25):
+                await asyncio.sleep(3)
+                async with s.get(f"https://{HORDE_HOST}/api/v2/generate/status/{job_id}") as sr:
+                    st = await sr.json()
+                    if st.get("done"):
+                        gens = st.get("generations", [])
+                        if not gens: return None, "Пустой ответ от генератора"
+                        img_url = gens.pop().get("img")
+                        async with s.get(img_url) as ir:
+                            return await ir.read(), None
+        return None, "Очередь перегружена (таймаут 75 сек)"
+    except Exception as e:
+        return None, f"Сбой сети картинки: {type(e).__name__}"
 
 @dp.message(F.text == "📝 Сценарий (1 кр.)")
 async def ask_scr(m: types.Message, state: FSMContext):
@@ -175,26 +195,3 @@ async def ask_sb(m: types.Message, state: FSMContext):
 async def gen_scr(m: types.Message, state: FSMContext):
     add_cr(m.from_user.id, -1)
     w = await m.answer("⏳ Пишу сценарий...")
-    txt, err = await ask_hf_text(f"Напиши короткий сценарий из 4 сцен для видео: {m.text}. Для каждой сцены дай описание на русском и промпт на английском.")
-    await state.clear()
-    if txt: return await w.edit_text(txt[:4000])
-    add_cr(m.from_user.id, 1)
-    await w.edit_text(f"{err}\nКредит возвращен.")
-
-@dp.message(GenState.image)
-async def gen_img(m: types.Message, state: FSMContext):
-    add_cr(m.from_user.id, -2)
-    w = await m.answer("🎨 Рисую кадр...")
-    en_p, _ = await ask_hf_text(f"Translate to English image prompt, reply ONLY with prompt: {m.text}")
-    img, err = await draw_hf_image(en_p or m.text)
-    await state.clear()
-    if img:
-        await m.answer_photo(BufferedInputFile(img, filename="frame.jpg"), caption=f"Кадр: {m.text}")
-        return await w.delete()
-    add_cr(m.from_user.id, 2)
-    await w.edit_text(f"{err}\nКредиты возвращены.")
-
-@dp.message(GenState.storyboard)
-async def gen_sb(m: types.Message, state: FSMContext):
-    add_cr(m.from_user.id, -5)
-    w = await m.answer("🎞 Создаю раскадровку из 3 сцен...")
