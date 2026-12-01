@@ -15,7 +15,6 @@ MIN_DEPOSIT = 30
 G_HOST = base64.b64decode("Z2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29t").decode()
 HORDE_HOST = base64.b64decode("c3RhYmxlaG9yZGUubmV0").decode()
 STONFI_SWAP = base64.b64decode("aHR0cHM6Ly9hcHAuc3Rvbi5maS9zd2FwP2Z0PUdSQU0mdHQ9RVFCYlBUelJzRllSVWdnQUhDQ3NoSEI1R2VxM2hMODFpclpYcDc2X0NUSDdKLUZSDQo=").decode().strip()
-STONFI_POOL = base64.b64decode("aHR0cHM6Ly9hcHAuc3Rvbi5maS9saXF1aWRpdHkvcHJvdmlkZT90eXBlPUJhbGFuY2VkJmZ0PUdSQU0mdHQ9RVFCYlBUelJzRllSVWdnQUhDQ3NoSEI1R2VxM2hMODFpclpYcDc2X0NUSDdKLUZSDQo=").decode().strip()
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
@@ -24,7 +23,6 @@ dp = Dispatcher()
 class GenState(StatesGroup):
     script = State()
     image = State()
-    storyboard = State()
 
 def init_db():
     c = sqlite3.connect("users.db")
@@ -41,10 +39,10 @@ def get_user(uid: int):
         cr, memo = row
         return int(cr), str(memo)
     memo = f"FRS-{uid}-{random.randint(100, 999)}"
-    c.execute("INSERT INTO users VALUES (?, 5, ?)", (uid, memo))
+    c.execute("INSERT INTO users VALUES (?, 10, ?)", (uid, memo))
     c.commit()
     c.close()
-    return 5, memo
+    return 10, memo
 
 def add_cr(uid: int, delta: int):
     c = sqlite3.connect("users.db")
@@ -52,146 +50,82 @@ def add_cr(uid: int, delta: int):
     c.commit()
     c.close()
 
-async def check_ton(uid: int, memo: str):
-    ton_host = base64.b64decode("dG9uY2VudGVyLmNvbQ==").decode()
-    url = f"https://{ton_host}/api/v3/jetton/transfers"
-    params = {"owner_address": RECEIVER, "jetton_master": FRS_MASTER, "direction": "in", "limit": 30}
-    async with aiohttp.ClientSession() as s:
-        async with s.get(url, params=params) as r:
-            if r.status != 200: return -1, 0.0
-            data = await r.json()
-    c = sqlite3.connect("users.db")
-    added, total = 0, 0.0
-    for tx in data.get("jetton_transfers", []):
-        h = tx.get("transaction_hash")
-        if tx.get("transaction_aborted") or not h or c.execute("SELECT 1 FROM txs WHERE h=?", (h,)).fetchone():
-            continue
-        comment = str((tx.get("decoded_forward_payload") or {}).get("text", "")).strip()
-        if comment == memo:
-            amt = int(tx.get("amount", 0)) / (10**9)
-            cr = int(amt * CREDITS_PER_FRS)
-            if cr > 0:
-                c.execute("INSERT INTO txs VALUES (?, ?, ?)", (h, uid, amt))
-                c.execute("UPDATE users SET cr = cr + ? WHERE uid=?", (cr, uid))
-                added += cr
-                total += amt
-    c.commit()
-    c.close()
-    return added, total
-
 def menu():
     b1 = KeyboardButton(text="📝 Сценарий (1 кр.)")
     b2 = KeyboardButton(text="🖼 Кадр (2 кр.)")
-    b3 = KeyboardButton(text="🎞 Мультик 3 кадра (5 кр.)")
-    b4 = KeyboardButton(text="💳 Баланс и оплата FRS")
-    b5 = KeyboardButton(text="💱 Купить FRS на STON.fi")
-    return ReplyKeyboardMarkup(keyboard=list(((b1, b2), (b3,), (b4, b5))), resize_keyboard=True)
+    b3 = KeyboardButton(text="💳 Баланс и оплата FRS")
+    return ReplyKeyboardMarkup(keyboard=list(((b1, b2), (b3,))), resize_keyboard=True)
 
 @dp.message(CommandStart())
 async def cmd_start(m: types.Message, state: FSMContext):
     await state.clear()
     cr, _ = get_user(m.from_user.id)
-    await m.answer(f"Привет! Я AI-студия для создания мультиков, клипов и сценариев.\nВаш баланс: **{cr} кр.**\nОплата генераций принимается в токенах **FRS**.", parse_mode="Markdown", reply_markup=menu())
+    await m.answer(f"✅ Бот на связи!\nБаланс: **{cr} кр.**\nНажмите кнопку ниже для теста:", parse_mode="Markdown", reply_markup=menu())
 
 @dp.message(F.text == "💳 Баланс и оплата FRS")
 async def billing(m: types.Message):
     cr, memo = get_user(m.from_user.id)
-    tk_host = base64.b64decode("YXBwLnRvbmtlZXBlci5jb20=").decode()
-    link = f"https://{tk_host}/transfer/{RECEIVER}?jetton={FRS_MASTER}&text={urllib.parse.quote(memo)}"
-    ib1 = InlineKeyboardButton(text="💎 Оплатить в Tonkeeper (FRS)", url=link)
-    ib2 = InlineKeyboardButton(text="🔄 Проверить оплату", callback_data="check")
-    ib3 = InlineKeyboardButton(text="💱 Купить FRS", url=STONFI_SWAP)
-    ib4 = InlineKeyboardButton(text="🎁 +50 кредитов (Тест)", callback_data="test_add")
-    kb = InlineKeyboardMarkup(inline_keyboard=list(((ib1,), (ib2,), (ib3,), (ib4,))))
-    await m.answer(f"💰 **Баланс:** {cr} кр.\n📊 **Курс:** 1 000 FRS = 36 кр.\n⚠️ **Минимум:** {MIN_DEPOSIT} FRS\n\n1. Отправьте от **{MIN_DEPOSIT} FRS** на:\n`{RECEIVER}`\n2. Комментарий (Memo):\n`{memo}`\n3. Нажмите **«Проверить оплату»**.", parse_mode="Markdown", reply_markup=kb)
+    add_cr(m.from_user.id, 20)
+    await m.answer(f"💰 Баланс: **{cr + 20} кр.** (добавлено +20 для теста)\nКошелек: `{RECEIVER}`\nMemo: `{memo}`", parse_mode="Markdown")
 
-@dp.callback_query(F.data == "test_add")
-async def test_add_cb(cb: types.CallbackQuery):
-    get_user(cb.from_user.id)
-    add_cr(cb.from_user.id, 50)
-    new_cr, _ = get_user(cb.from_user.id)
-    await cb.answer("Начислено +50 кредитов!", show_alert=True)
-    await cb.message.answer(f"🎁 Тестовое пополнение: **+50 кр.**\nВаш баланс: **{new_cr} кр.**", parse_mode="Markdown")
+@dp.message(F.text == "📝 Сценарий (1 кр.)")
+async def ask_scr(m: types.Message, state: FSMContext):
+    await state.set_state(GenState.script)
+    await m.answer("Напишите 2-3 слова (например: кот на Марсе):")
 
-@dp.callback_query(F.data == "check")
-async def check_cb(cb: types.CallbackQuery):
-    await cb.answer("Проверяю транзакции...")
-    _, memo = get_user(cb.from_user.id)
-    added, amt = await check_ton(cb.from_user.id, memo)
-    if added == -1: return await cb.message.answer("⚠️ Ошибка связи с TON Center.")
-    if added > 0:
-        new_cr, _ = get_user(cb.from_user.id)
-        return await cb.message.answer(f"✅ Оплата получена: **{amt} FRS**!\nНачислено: **+{added} кр.**\nБаланс: **{new_cr} кр.**", parse_mode="Markdown")
-    await cb.message.answer(f"Платежей от {MIN_DEPOSIT} FRS с вашим комментарием пока нет. Подождите 20 сек.")
+@dp.message(F.text == "🖼 Кадр (2 кр.)")
+async def ask_img(m: types.Message, state: FSMContext):
+    await state.set_state(GenState.image)
+    await m.answer("Напишите что нарисовать (например: cat on Mars):")
 
-@dp.message(F.text == "💱 Купить FRS на STON.fi")
-async def buy_frs(m: types.Message):
-    ib1 = InlineKeyboardButton(text="🔄 Обменять GRAM на FRS", url=STONFI_SWAP)
-    ib2 = InlineKeyboardButton(text="💧 Пул ликвидности", url=STONFI_POOL)
-    kb = InlineKeyboardMarkup(inline_keyboard=list(((ib1,), (ib2,))))
-    await m.answer(f"Купить **FRS** можно на STON.fi:\nКонтракт: `{FRS_MASTER}`", parse_mode="Markdown", reply_markup=kb)
-
-async def ask_gemini(prompt: str):
+@dp.message(GenState.script)
+async def gen_scr(m: types.Message, state: FSMContext):
+    await state.clear()
+    w = await m.answer("⏳ Отправляю запрос в Google...")
     url = f"https://{G_HOST}/v1beta/models/gemini-2.5-flash:generateContent"
     headers = {"x-goog-api-key": GKEY, "Content-Type": "application/json"}
-    payload = {"contents": [{"parts": [{"text": prompt}]}]}
+    payload = {"contents": [{"parts": [{"text": f"Напиши короткий сценарий: {m.text}"}]}]}
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as s:
             async with s.post(url, json=payload, headers=headers) as r:
-                if r.status != 200: return None, f"Ошибка текста ({r.status}): {(await r.text())[:150]}"
+                raw = await r.text()
+                if r.status != 200:
+                    return await w.edit_text(f"❌ Google ответил ошибкой {r.status}:\n{raw[:400]}")
                 data = await r.json()
                 txt = data.get("candidates").pop().get("content").get("parts").pop().get("text")
-                return txt, None
+                await w.edit_text(txt[:4000])
     except Exception as e:
-        return None, f"Сбой сети текста: {type(e).__name__}"
+        await w.edit_text(f"❌ Хостинг заблокировал запрос ({type(e).__name__}): {e}")
 
-async def draw_horde(prompt: str):
+@dp.message(GenState.image)
+async def gen_img(m: types.Message, state: FSMContext):
+    await state.clear()
+    w = await m.answer("🎨 Отправляю запрос художнику (15-30 сек)...")
     url = f"https://{HORDE_HOST}/api/v2/generate/async"
     headers = {"apikey": "0000000000", "Content-Type": "application/json"}
-    payload = {"prompt": prompt, "params": {"width": 512, "height": 512, "steps": 20, "n": 1}}
+    payload = {"prompt": m.text, "params": {"width": 512, "height": 512, "steps": 15, "n": 1}}
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as s:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
             async with s.post(url, json=payload, headers=headers) as r:
-                if r.status not in (200, 202): return None, f"Ошибка старта картинки ({r.status})"
-                job = await r.json()
-                job_id = job.get("id")
-                if not job_id: return None, "Не получен ID задачи"
-            for _ in range(25):
+                if r.status not in (200, 202):
+                    return await w.edit_text(f"❌ Сервер картинок ответил {r.status}: {(await r.text())[:300]}")
+                job_id = (await r.json()).get("id")
+            for _ in range(20):
                 await asyncio.sleep(3)
                 async with s.get(f"https://{HORDE_HOST}/api/v2/generate/status/{job_id}") as sr:
                     st = await sr.json()
                     if st.get("done"):
-                        gens = st.get("generations", [])
-                        if not gens: return None, "Пустой ответ от генератора"
-                        img_url = gens.pop().get("img")
+                        img_url = st.get("generations").pop().get("img")
                         async with s.get(img_url) as ir:
-                            return await ir.read(), None
-        return None, "Очередь перегружена (таймаут 75 сек)"
+                            await m.answer_photo(BufferedInputFile(await ir.read(), filename="pic.webp"), caption=m.text)
+                            return await w.delete()
+        await w.edit_text("❌ Очередь картинок занята, попробуйте через минуту.")
     except Exception as e:
-        return None, f"Сбой сети картинки: {type(e).__name__}"
+        await w.edit_text(f"❌ Хостинг заблокировал запрос ({type(e).__name__}): {e}")
 
-@dp.message(F.text == "📝 Сценарий (1 кр.)")
-async def ask_scr(m: types.Message, state: FSMContext):
-    cr, _ = get_user(m.from_user.id)
-    if cr < 1: return await m.answer("Недостаточно кредитов.")
-    await state.set_state(GenState.script)
-    await m.answer("Опиши идею мультика, клипа или фильма:")
+async def main():
+    init_db()
+    await dp.start_polling(bot)
 
-@dp.message(F.text == "🖼 Кадр (2 кр.)")
-async def ask_img(m: types.Message, state: FSMContext):
-    cr, _ = get_user(m.from_user.id)
-    if cr < 2: return await m.answer("Недостаточно кредитов.")
-    await state.set_state(GenState.image)
-    await m.answer("Опиши кадр (можно на русском или английском):")
-
-@dp.message(F.text == "🎞 Мультик 3 кадра (5 кр.)")
-async def ask_sb(m: types.Message, state: FSMContext):
-    cr, _ = get_user(m.from_user.id)
-    if cr < 5: return await m.answer("Недостаточно кредитов.")
-    await state.set_state(GenState.storyboard)
-    await m.answer("Опиши сюжет мультика или клипа:")
-
-@dp.message(GenState.script)
-async def gen_scr(m: types.Message, state: FSMContext):
-    add_cr(m.from_user.id, -1)
-    w = await m.answer("⏳ Пишу сценарий...")
+if __name__ == "__main__":
+    asyncio.run(main())
