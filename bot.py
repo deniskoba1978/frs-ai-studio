@@ -1,18 +1,18 @@
 import asyncio, base64, logging, random, sqlite3, urllib.parse, aiohttp
 from aiogram import Bot, Dispatcher, F, types
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
 BOT_TOKEN = "9143271469:AAGhfgO2fuWPoz_DuJYLj6-td9XtWa-DsF4"
-DEFAULT_GKEY = "AQ.Ab8RN6KdVihZSW8YHsjvP6nFzUAfXcs76M7Vfzu4aDzekPQNxQ"
+HF_TOKEN = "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"
 FRS_MASTER = "EQBbPTzRsFYRUggAHCCshHB5Geq3hL81irZXp76_CTH7J-FR"
 RECEIVER = "UQAS3rYRaSgvySOkxJ-kxIsR-EZ_Sc5sm0fLukrHIw0U9QOW"
 CREDITS_PER_FRS = 0.036
 MIN_DEPOSIT = 30
 
-G_HOST = base64.b64decode("Z2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29t").decode()
+HF_HOST = base64.b64decode("cm91dGVyLmh1Z2dpbmdmYWNlLmNv").decode()
 STONFI_SWAP = base64.b64decode("aHR0cHM6Ly9hcHAuc3Rvbi5maS9zd2FwP2Z0PUdSQU0mdHQ9RVFCYlBUelJzRllSVWdnQUhDQ3NoSEI1R2VxM2hMODFpclpYcDc2X0NUSDdKLUZSDQo=").decode().strip()
 STONFI_POOL = base64.b64decode("aHR0cHM6Ly9hcHAuc3Rvbi5maS9saXF1aWRpdHkvcHJvdmlkZT90eXBlPUJhbGFuY2VkJmZ0PUdSQU0mdHQ9RVFCYlBUelJzRllSVWdnQUhDQ3NoSEI1R2VxM2hMODFpclpYcDc2X0NUSDdKLUZSDQo=").decode().strip()
 
@@ -29,19 +29,6 @@ def init_db():
     c = sqlite3.connect("users.db")
     c.execute("CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, cr INTEGER, memo TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS txs (h TEXT PRIMARY KEY, uid INTEGER, amt REAL)")
-    c.execute("CREATE TABLE IF NOT EXISTS cfg (k TEXT PRIMARY KEY, v TEXT)")
-    c.commit()
-    c.close()
-
-def get_key():
-    c = sqlite3.connect("users.db")
-    r = c.execute("SELECT v FROM cfg WHERE k='gkey2'").fetchone()
-    c.close()
-    return r.pop() if r else DEFAULT_GKEY
-
-def set_key(val: str):
-    c = sqlite3.connect("users.db")
-    c.execute("INSERT OR REPLACE INTO cfg VALUES ('gkey2', ?)", (val.strip(),))
     c.commit()
     c.close()
 
@@ -105,14 +92,6 @@ async def cmd_start(m: types.Message, state: FSMContext):
     cr, _ = get_user(m.from_user.id)
     await m.answer(f"Привет! Я AI-студия для создания мультиков, клипов и сценариев.\nВаш баланс: **{cr} кр.**\nОплата генераций принимается в токенах **FRS**.", parse_mode="Markdown", reply_markup=menu())
 
-@dp.message(Command("key"))
-async def cmd_key(m: types.Message):
-    parts = m.text.split(maxsplit=1)
-    if len(parts) < 2:
-        return await m.answer("Отправьте команду так: `/key ваш_ключ`", parse_mode="Markdown")
-    set_key(parts.pop())
-    await m.answer("✅ Новый ключ Google AI сохранен!")
-
 @dp.message(F.text == "💳 Баланс и оплата FRS")
 async def billing(m: types.Message):
     cr, memo = get_user(m.from_user.id)
@@ -138,11 +117,11 @@ async def check_cb(cb: types.CallbackQuery):
     await cb.answer("Проверяю транзакции...")
     _, memo = get_user(cb.from_user.id)
     added, amt = await check_ton(cb.from_user.id, memo)
-    if added == -1: await cb.message.answer("⚠️ Ошибка связи с TON Center.")
-    elif added > 0:
+    if added == -1: return await cb.message.answer("⚠️ Ошибка связи с TON Center.")
+    if added > 0:
         new_cr, _ = get_user(cb.from_user.id)
-        await cb.message.answer(f"✅ Оплата получена: **{amt} FRS**!\nНачислено: **+{added} кр.**\nБаланс: **{new_cr} кр.**", parse_mode="Markdown")
-    else: await cb.message.answer(f"Платежей от {MIN_DEPOSIT} FRS с вашим комментарием пока нет. Подождите 20 сек.")
+        return await cb.message.answer(f"✅ Оплата получена: **{amt} FRS**!\nНачислено: **+{added} кр.**\nБаланс: **{new_cr} кр.**", parse_mode="Markdown")
+    await cb.message.answer(f"Платежей от {MIN_DEPOSIT} FRS с вашим комментарием пока нет. Подождите 20 сек.")
 
 @dp.message(F.text == "💱 Купить FRS на STON.fi")
 async def buy_frs(m: types.Message):
@@ -151,29 +130,25 @@ async def buy_frs(m: types.Message):
     kb = InlineKeyboardMarkup(inline_keyboard=list(((ib1,), (ib2,))))
     await m.answer(f"Купить **FRS** можно на STON.fi:\nКонтракт: `{FRS_MASTER}`", parse_mode="Markdown", reply_markup=kb)
 
-async def ask_gemini(prompt: str):
-    key = get_key()
-    url = f"https://{G_HOST}/v1beta/models/gemini-2.5-flash:generateContent"
-    headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
-    payload = {"contents": [{"parts": [{"text": prompt}]}]}
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35)) as s:
-        async with s.post(url, json=payload, headers=headers) as r:
-            if r.status != 200: return None, f"Ошибка Gemini ({r.status}): {(await r.text())[:150]}"
-            data = await r.json()
-            txt = data.get("candidates").pop().get("content").get("parts").pop().get("text")
-            return txt, None
-
-async def draw_imagen(prompt: str):
-    key = get_key()
-    url = f"https://{G_HOST}/v1beta/models/imagen-3.0-generate-002:predict"
-    headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
-    payload = {"instances": [{"prompt": prompt}], "parameters": {"sampleCount": 1, "aspectRatio": "16:9"}}
+async def ask_hf_text(prompt: str):
+    url = f"https://{HF_HOST}/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {HF_TOKEN}", "Content-Type": "application/json"}
+    payload = {"model": "Qwen/Qwen2.5-72B-Instruct", "messages": [{"role": "user", "content": prompt}], "max_tokens": 1200}
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as s:
         async with s.post(url, json=payload, headers=headers) as r:
-            if r.status != 200: return None, f"Ошибка Imagen ({r.status}): {(await r.text())[:150]}"
+            if r.status != 200: return None, f"Ошибка текста ({r.status}): {(await r.text())[:150]}"
             data = await r.json()
-            b64 = data.get("predictions").pop().get("bytesBase64Encoded")
-            return base64.b64decode(b64), None
+            txt = data.get("choices").pop().get("message").get("content")
+            return txt, None
+
+async def draw_hf_image(prompt: str):
+    url = f"https://{HF_HOST}/hf-inference/models/black-forest-labs/FLUX.1-schnell"
+    headers = {"Authorization": f"Bearer {HF_TOKEN}", "Content-Type": "application/json"}
+    payload = {"inputs": prompt}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
+        async with s.post(url, json=payload, headers=headers) as r:
+            if r.status != 200: return None, f"Ошибка картинки ({r.status}): {(await r.text())[:150]}"
+            return await r.read(), None
 
 @dp.message(F.text == "📝 Сценарий (1 кр.)")
 async def ask_scr(m: types.Message, state: FSMContext):
@@ -200,7 +175,26 @@ async def ask_sb(m: types.Message, state: FSMContext):
 async def gen_scr(m: types.Message, state: FSMContext):
     add_cr(m.from_user.id, -1)
     w = await m.answer("⏳ Пишу сценарий...")
-    txt, err = await ask_gemini(f"Напиши короткий сценарий из 4 сцен для видео: {m.text}. Для каждой сцены дай описание на русском и промпт на английском.")
-    if txt:
-        await w.edit_text(txt[:4000])
-    else:
+    txt, err = await ask_hf_text(f"Напиши короткий сценарий из 4 сцен для видео: {m.text}. Для каждой сцены дай описание на русском и промпт на английском.")
+    await state.clear()
+    if txt: return await w.edit_text(txt[:4000])
+    add_cr(m.from_user.id, 1)
+    await w.edit_text(f"{err}\nКредит возвращен.")
+
+@dp.message(GenState.image)
+async def gen_img(m: types.Message, state: FSMContext):
+    add_cr(m.from_user.id, -2)
+    w = await m.answer("🎨 Рисую кадр...")
+    en_p, _ = await ask_hf_text(f"Translate to English image prompt, reply ONLY with prompt: {m.text}")
+    img, err = await draw_hf_image(en_p or m.text)
+    await state.clear()
+    if img:
+        await m.answer_photo(BufferedInputFile(img, filename="frame.jpg"), caption=f"Кадр: {m.text}")
+        return await w.delete()
+    add_cr(m.from_user.id, 2)
+    await w.edit_text(f"{err}\nКредиты возвращены.")
+
+@dp.message(GenState.storyboard)
+async def gen_sb(m: types.Message, state: FSMContext):
+    add_cr(m.from_user.id, -5)
+    w = await m.answer("🎞 Создаю раскадровку из 3 сцен...")
