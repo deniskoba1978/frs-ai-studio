@@ -6,7 +6,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
 BOT_TOKEN = "9143271469:AAGhfgO2fuWPoz_DuJYLj6-td9XtWa-DsF4"
-DEFAULT_GKEY = "AQ.Ab8RN6KnwEWD5AIY6lnfarayl_YtOs0QpusMLrvQiw5HoDBCbA"
+DEFAULT_GKEY = "AQ.Ab8RN6KdVihZSW8YHsjvP6nFzUAfXcs76M7Vfzu4aDzekPQNxQ"
 FRS_MASTER = "EQBbPTzRsFYRUggAHCCshHB5Geq3hL81irZXp76_CTH7J-FR"
 RECEIVER = "UQAS3rYRaSgvySOkxJ-kxIsR-EZ_Sc5sm0fLukrHIw0U9QOW"
 CREDITS_PER_FRS = 0.036
@@ -35,13 +35,13 @@ def init_db():
 
 def get_key():
     c = sqlite3.connect("users.db")
-    r = c.execute("SELECT v FROM cfg WHERE k='gkey'").fetchone()
+    r = c.execute("SELECT v FROM cfg WHERE k='gkey2'").fetchone()
     c.close()
     return r.pop() if r else DEFAULT_GKEY
 
 def set_key(val: str):
     c = sqlite3.connect("users.db")
-    c.execute("INSERT OR REPLACE INTO cfg VALUES ('gkey', ?)", (val.strip(),))
+    c.execute("INSERT OR REPLACE INTO cfg VALUES ('gkey2', ?)", (val.strip(),))
     c.commit()
     c.close()
 
@@ -153,10 +153,11 @@ async def buy_frs(m: types.Message):
 
 async def ask_gemini(prompt: str):
     key = get_key()
-    url = f"https://{G_HOST}/v1beta/models/gemini-2.5-flash:generateContent?key={key}"
+    url = f"https://{G_HOST}/v1beta/models/gemini-2.5-flash:generateContent"
+    headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35)) as s:
-        async with s.post(url, json=payload) as r:
+        async with s.post(url, json=payload, headers=headers) as r:
             if r.status != 200: return None, f"Ошибка Gemini ({r.status}): {(await r.text())[:150]}"
             data = await r.json()
             txt = data.get("candidates").pop().get("content").get("parts").pop().get("text")
@@ -164,10 +165,11 @@ async def ask_gemini(prompt: str):
 
 async def draw_imagen(prompt: str):
     key = get_key()
-    url = f"https://{G_HOST}/v1beta/models/imagen-3.0-generate-002:predict?key={key}"
+    url = f"https://{G_HOST}/v1beta/models/imagen-3.0-generate-002:predict"
+    headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
     payload = {"instances": [{"prompt": prompt}], "parameters": {"sampleCount": 1, "aspectRatio": "16:9"}}
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as s:
-        async with s.post(url, json=payload) as r:
+        async with s.post(url, json=payload, headers=headers) as r:
             if r.status != 200: return None, f"Ошибка Imagen ({r.status}): {(await r.text())[:150]}"
             data = await r.json()
             b64 = data.get("predictions").pop().get("bytesBase64Encoded")
@@ -199,10 +201,6 @@ async def gen_scr(m: types.Message, state: FSMContext):
     add_cr(m.from_user.id, -1)
     w = await m.answer("⏳ Пишу сценарий...")
     txt, err = await ask_gemini(f"Напиши короткий сценарий из 4 сцен для видео: {m.text}. Для каждой сцены дай описание на русском и промпт на английском.")
-    if txt: await w.edit_text(txt[:4000])
+    if txt:
+        await w.edit_text(txt[:4000])
     else:
-        add_cr(m.from_user.id, 1)
-        await w.edit_text(f"{err}\nКредит возвращен.")
-    await state.clear()
-
-@dp.message(GenState.image)
